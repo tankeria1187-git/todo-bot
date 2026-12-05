@@ -201,6 +201,24 @@ async def main():
     @dp.message(AddTaskStates.waiting_for_text)
     async def process_add_text(message: types.Message, state: FSMContext):
         data = await state.get_data()
+        
+        cal_deadline = data.get("cal_deadline")
+        if cal_deadline:
+            text = (message.text or "").strip()
+            if not text:
+                await message.answer("❌ Текст не может быть пустым. Попробуй еще раз:")
+                return
+            
+            result = logic.add_task(message.from_user.id, text, cal_deadline)
+            await state.clear()
+            
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🔙 В календарь", callback_data="calendar")],
+                [InlineKeyboardButton(text="📋 Мои задачи", callback_data="list")]
+            ])
+            await message.answer(result, reply_markup=kb)
+            return
+        
         if data.get("awaiting_custom_date"):
             date_str = (message.text or "").strip()
             try:
@@ -364,11 +382,38 @@ async def main():
 
     @dp.callback_query(F.data.startswith("cal_day:"))
     async def process_cal_day(callback: CallbackQuery):
-        date_str = callback.data.split(":", 1)[1]
+        date_str = callback.data.split(":", 1)[1]  # формат YYYY-MM-DD
         year, month, day = map(int, date_str.split("-"))
+        
         tasks_text = logic.get_tasks_for_date(callback.from_user.id, date_str)
-        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 Назад в календарь", callback_data="calendar")]])
-        await safe_edit(callback.message, f"📅 **Задачи на {day:02d}.{month:02d}.{year}:**\n\n{tasks_text}", reply_markup=kb)
+        
+        # Кнопка "Добавить задачу"
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="➕ Добавить задачу", callback_data=f"cal_add:{date_str}")],
+            [InlineKeyboardButton(text="🔙 Назад в календарь", callback_data="calendar")]
+        ])
+        
+        await safe_edit(
+            callback.message, 
+            f"📅 **Задачи на {day:02d}.{month:02d}.{year}:**\n\n{tasks_text}", 
+            reply_markup=kb
+        )
+        await callback.answer()
+
+    @dp.callback_query(F.data.startswith("cal_add:"))
+    async def process_cal_add(callback: CallbackQuery, state: FSMContext):
+        date_str = callback.data.split(":", 1)[1]  # Достаем дату из кнопки
+        
+        # Сохраняем дату в состояние
+        await state.update_data(cal_deadline=date_str)
+        await state.set_state(AddTaskStates.waiting_for_text)
+        
+        # Меняем сообщение на просьбу ввести текст
+        await safe_edit(
+            callback.message,
+            f"✍️ Напиши текст задачи на {date_str}:\n\n_/cancel — отмена_",
+            reply_markup=get_cancel_keyboard()
+        )
         await callback.answer()
 
     @dp.callback_query(F.data == "stats")
